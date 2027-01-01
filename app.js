@@ -6,6 +6,7 @@ const message = document.querySelector("#message");
 const createButton = document.querySelector("#create");
 const autoButton = document.querySelector("#autoClips");
 const autoResults = document.querySelector("#autoResults");
+const formatInput = document.querySelector("#format");
 
 let selectedFile = null;
 let previewUrl = null;
@@ -40,9 +41,15 @@ createButton.addEventListener("click", async () => {
 
   const start = Number(document.querySelector("#start").value);
   const duration = Number(document.querySelector("#duration").value);
+  const format = formatInput.value;
 
-  if (!Number.isFinite(start) || start < 0 ||
-      !Number.isFinite(duration) || duration < 1 || duration > 300) {
+  if (
+    !Number.isFinite(start) ||
+    start < 0 ||
+    !Number.isFinite(duration) ||
+    duration < 1 ||
+    duration > 300
+  ) {
     message.textContent = "Revisa el inicio y la duración.";
     return;
   }
@@ -51,8 +58,10 @@ createButton.addEventListener("click", async () => {
   data.append("video", selectedFile);
   data.append("start", String(start));
   data.append("duration", String(duration));
+  data.append("format", format);
 
   createButton.disabled = true;
+  autoButton.disabled = true;
   message.textContent = "Procesando clip manual...";
 
   try {
@@ -71,18 +80,19 @@ createButton.addEventListener("click", async () => {
     const link = document.createElement("a");
 
     link.href = url;
-    link.download = "clipper-pro-ai-clip.mp4";
+    link.download = `clipper-pro-ai-${format}.mp4`;
     document.body.appendChild(link);
     link.click();
     link.remove();
 
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    message.textContent = "¡Clip manual creado!";
+    message.textContent = "¡Clip manual creado y descargado!";
 
   } catch (error) {
     message.textContent = error.message;
   } finally {
     createButton.disabled = false;
+    autoButton.disabled = false;
   }
 });
 
@@ -112,7 +122,7 @@ function wait(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-// CONSULTAR PROGRESO CON REINTENTOS
+// CONSULTAR PROGRESO
 async function getJobStatus(jobId) {
   let lastError = null;
 
@@ -145,9 +155,7 @@ async function getJobStatus(jobId) {
         throw error;
       }
 
-      if (attempt < 5) {
-        await wait(2000);
-      }
+      if (attempt < 5) await wait(2000);
     }
   }
 
@@ -161,6 +169,8 @@ autoButton.addEventListener("click", async () => {
     return;
   }
 
+  const format = formatInput.value;
+
   autoButton.disabled = true;
   createButton.disabled = true;
   autoResults.replaceChildren();
@@ -170,6 +180,7 @@ autoButton.addEventListener("click", async () => {
 
     const data = new FormData();
     data.append("video", selectedFile);
+    data.append("format", format);
 
     const response = await fetch("/api/auto-clips", {
       method: "POST",
@@ -221,7 +232,7 @@ autoButton.addEventListener("click", async () => {
         showDownloads(status.clips);
 
         message.textContent =
-          `¡Listo! Se generaron ${status.clips.length} clips.`;
+          `¡Listo! Se generaron ${status.clips.length} clips en formato ${format}.`;
 
         return;
       }
