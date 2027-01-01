@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10111b">
+  <title>Clipper Pro AI</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="top">
+      <div class="brand"><span class="logo">✂</span><div><strong>Clipper Pro AI</strong><small>Tu estudio de clips</small></div></div>
+      <span class="status"><i></i> Editor disponible</span>
+    </header>
+
+    <section class="hero">
+      <p class="eyebrow">VIDEO CLIPPING STUDIO</p>
+      <h1>Convierte tus videos<br><em>en clips.</em></h1>
+      <p class="intro">Sube un video propio o autorizado, elige el fragmento y crea un archivo MP4 para descargar.</p>
+    </section>
+
+    <section class="panel">
+      <div class="section-title"><span>01</span><div><h2>Selecciona tu video</h2><p>MP4, MOV, WEBM o MKV · máximo 100 MB</p></div></div>
+      <label class="drop" for="video">
+        <span class="upload-icon">↑</span>
+        <strong>Toca para elegir un video</strong>
+        <small id="fileName">Todavía no has seleccionado un archivo</small>
+      </label>
+      <input id="video" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska">
+      <video id="preview" controls hidden></video>
+
+      <div class="section-title second"><span>02</span><div><h2>Configura tu clip</h2><p>Indica dónde comienza y cuánto debe durar.</p></div></div>
+      <div class="fields">
+        <label>Inicio (segundos)<input id="start" type="number" min="0" step="0.1" value="0"></label>
+        <label>Duración (segundos)<input id="duration" type="number" min="1" max="300" step="1" value="30"></label>
+      </div>
+      <button id="create">Crear y descargar clip <span>→</span></button>
+      <p id="message" role="status">Selecciona un video para comenzar.</p>
+    </section>
+    <footer>Clipper Pro AI · Usa únicamente contenido que sea tuyo o tengas permiso para editar.</footer>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
