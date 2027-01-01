@@ -30,7 +30,6 @@
     </section>
 
     <section class="panel">
-
       <div class="section-title">
         <span>01</span>
         <div>
@@ -45,11 +44,8 @@
         <small id="fileName">Todavía no has seleccionado un archivo</small>
       </label>
 
-      <input
-        id="video"
-        type="file"
-        accept="video/mp4,video/quicktime,video/webm,video/x-matroska"
-      >
+      <input id="video" type="file"
+        accept="video/mp4,video/quicktime,video/webm,video/x-matroska">
 
       <video id="preview" controls hidden></video>
 
@@ -64,15 +60,9 @@
       <div class="fields">
         <label for="format">Formato de salida</label>
         <select id="format">
-          <option value="vertical" selected>
-            Vertical 9:16 - TikTok y Reels
-          </option>
-          <option value="square">
-            Cuadrado 1:1 - Publicaciones
-          </option>
-          <option value="horizontal">
-            Horizontal 16:9 - YouTube
-          </option>
+          <option value="vertical" selected>Vertical 9:16 - TikTok y Reels</option>
+          <option value="square">Cuadrado 1:1 - Publicaciones</option>
+          <option value="horizontal">Horizontal 16:9 - YouTube</option>
         </select>
       </div>
 
@@ -87,25 +77,11 @@
       <div class="fields">
         <label>
           Inicio (segundos)
-          <input
-            id="start"
-            type="number"
-            min="0"
-            step="0.1"
-            value="0"
-          >
+          <input id="start" type="number" min="0" step="0.1" value="0">
         </label>
-
         <label>
           Duración (segundos)
-          <input
-            id="duration"
-            type="number"
-            min="1"
-            max="300"
-            step="1"
-            value="30"
-          >
+          <input id="duration" type="number" min="1" max="300" step="1" value="30">
         </label>
       </div>
 
@@ -127,10 +103,50 @@
 
       <div id="autoResults"></div>
 
+      <div class="section-title second">
+        <span>05</span>
+        <div>
+          <h2>YouTube LIVE</h2>
+          <p>Captura segmentos de una transmisión autorizada.</p>
+        </div>
+      </div>
+
+      <div class="fields">
+        <label for="liveUrl">Enlace de YouTube LIVE</label>
+        <input
+          id="liveUrl"
+          type="url"
+          placeholder="https://www.youtube.com/watch?v=..."
+        >
+      </div>
+
+      <p>
+        Abre la transmisión en YouTube. Después pulsa Iniciar captura
+        y selecciona la pestaña de YouTube cuando el navegador lo solicite.
+        Activa compartir audio si aparece esa opción.
+      </p>
+
+      <button id="openLive" type="button">
+        Abrir transmisión de YouTube
+      </button>
+
+      <button id="startLive" type="button">
+        Iniciar captura LIVE →
+      </button>
+
+      <button id="stopLive" type="button" disabled>
+        Detener captura
+      </button>
+
+      <p id="liveMessage" role="status">
+        La captura LIVE está detenida.
+      </p>
+
+      <div id="liveResults"></div>
+
       <p id="message" role="status">
         Selecciona un video para comenzar.
       </p>
-
     </section>
 
     <footer>
