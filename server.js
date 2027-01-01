@@ -1,4 +1,4 @@
- 
+
 const express = require("express");
 const multer = require("multer");
 const path = require("path");
@@ -48,7 +48,18 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
-// Ejecutar FFmpeg con tiempo máximo
+// Formatos de salida
+function getVideoFilter(format) {
+  const formats = {
+    vertical: "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
+    square: "scale=1080:1080:force_original_aspect_ratio=increase,crop=1080:1080",
+    horizontal: "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080"
+  };
+
+  return formats[format] || formats.vertical;
+}
+
+// Ejecutar FFmpeg
 function runFFmpeg(args, timeout = 15 * 60 * 1000) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, args);
@@ -57,6 +68,7 @@ function runFFmpeg(args, timeout = 15 * 60 * 1000) {
 
     const timer = setTimeout(() => {
       if (!finished) {
+        finished = true;
         child.kill("SIGKILL");
         reject(new Error("FFmpeg tardó demasiado. Prueba con un video más corto."));
       }
@@ -94,7 +106,7 @@ function runFFmpeg(args, timeout = 15 * 60 * 1000) {
   });
 }
 
-// Leer información del video
+// Información del video
 function inspectVideo(input) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, [
@@ -127,7 +139,7 @@ function inspectVideo(input) {
 
       if (!match) {
         return reject(new Error(
-          "No se pudo leer la duración. Revisa el formato del video."
+          "No se pudo leer la duración del video."
         ));
       }
 
@@ -166,7 +178,7 @@ async function detectSilences(input, job) {
   return pauses;
 }
 
-// Procesamiento automático
+// Crear Auto Clips
 async function processAutoJob(jobId, input) {
   const job = jobs.get(jobId);
 
@@ -225,6 +237,8 @@ async function processAutoJob(jobId, input) {
       selected.push(0);
     }
 
+    const videoFilter = getVideoFilter(job.format);
+
     for (let i = 0; i < selected.length; i++) {
       job.message =
         `Creando clip ${i + 1} de ${selected.length}...`;
@@ -245,8 +259,10 @@ async function processAutoJob(jobId, input) {
         "-ss", String(selected[i]),
         "-i", input,
         "-t", "60",
+        "-vf", videoFilter,
         "-c:v", "libx264",
         "-preset", "veryfast",
+        "-pix_fmt", "yuv420p",
         "-c:a", "aac",
         "-movflags", "+faststart",
         output
@@ -295,6 +311,7 @@ async function processAutoJob(jobId, input) {
 
     for (const clip of created) {
       fs.unlink(clip.output, () => {});
+      generatedClips.delete(clip.id);
     }
 
     job.status = "error";
@@ -322,6 +339,7 @@ app.post(
     try {
       const start = Number(req.body.start);
       const duration = Number(req.body.duration);
+      const format = req.body.format || "vertical";
 
       if (
         !Number.isFinite(start) ||
@@ -343,8 +361,10 @@ app.post(
         "-ss", String(start),
         "-i", input,
         "-t", String(duration),
+        "-vf", getVideoFilter(format),
         "-c:v", "libx264",
         "-preset", "veryfast",
+        "-pix_fmt", "yuv420p",
         "-c:a", "aac",
         "-movflags", "+faststart",
         output
@@ -380,12 +400,14 @@ app.post(
     }
 
     const jobId = crypto.randomUUID();
+    const format = req.body.format || "vertical";
 
     jobs.set(jobId, {
       status: "queued",
       progress: 0,
       message: "Trabajo recibido.",
       clips: [],
+      format,
       updatedAt: Date.now()
     });
 
@@ -446,7 +468,7 @@ setInterval(() => {
   }
 }, 10 * 60 * 1000).unref?.();
 
-// Manejar errores
+// Errores
 app.use((err, _req, res, _next) => {
   console.error("Error del servidor:", err);
 
@@ -465,7 +487,5 @@ app.use((err, _req, res, _next) => {
 });
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(
-    `Clipper Pro AI escuchando en puerto ${PORT}`
-  );
+  console.log(`Clipper Pro AI escuchando en puerto ${PORT}`);
 });
