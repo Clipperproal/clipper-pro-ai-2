@@ -1,4 +1,5 @@
 
+
 const videoInput = document.querySelector("#video");
 const preview = document.querySelector("#preview");
 const fileName = document.querySelector("#fileName");
@@ -28,10 +29,10 @@ videoInput.addEventListener("change", () => {
   preview.src = previewUrl;
   preview.hidden = false;
 
-  message.textContent = "Video listo. Puedes crear un clip manual o automático.";
+  message.textContent = "Video listo para procesar.";
 });
 
-// CREAR CLIP MANUAL
+// CLIP MANUAL
 createButton.addEventListener("click", async () => {
   if (!selectedFile) {
     message.textContent = "Primero selecciona un video.";
@@ -43,7 +44,7 @@ createButton.addEventListener("click", async () => {
 
   if (!Number.isFinite(start) || start < 0 ||
       !Number.isFinite(duration) || duration < 1 || duration > 300) {
-    message.textContent = "Usa un inicio de 0 o más y una duración entre 1 y 300 segundos.";
+    message.textContent = "Revisa el inicio y la duración.";
     return;
   }
 
@@ -53,7 +54,7 @@ createButton.addEventListener("click", async () => {
   data.append("duration", String(duration));
 
   createButton.disabled = true;
-  message.textContent = "Procesando el clip manual...";
+  message.textContent = "Procesando clip manual...";
 
   try {
     const response = await fetch("/api/clip", {
@@ -63,7 +64,7 @@ createButton.addEventListener("click", async () => {
 
     if (!response.ok) {
       const err = await response.json().catch(() => ({}));
-      throw new Error(err.error || `Error del servidor (${response.status}).`);
+      throw new Error(err.error || `Error ${response.status}`);
     }
 
     const blob = await response.blob();
@@ -77,32 +78,55 @@ createButton.addEventListener("click", async () => {
     link.remove();
 
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    message.textContent = "¡Clip creado! Revisa tus descargas.";
+    message.textContent = "¡Clip manual creado!";
 
   } catch (error) {
-    message.textContent = error.message || "No se pudo crear el clip.";
+    message.textContent = error.message;
   } finally {
     createButton.disabled = false;
   }
 });
 
-// GENERAR AUTO CLIPS DE 60 SEGUNDOS
+// MOSTRAR DESCARGAS INDIVIDUALES
+function showDownloads(clips) {
+  autoResults.replaceChildren();
+
+  const heading = document.createElement("h3");
+  heading.textContent = "¡Tus Auto Clips están listos!";
+  autoResults.appendChild(heading);
+
+  clips.forEach((clip, index) => {
+    const paragraph = document.createElement("p");
+    const link = document.createElement("a");
+
+    link.href = clip.url;
+    link.textContent = `Descargar Clip ${index + 1} (60 segundos)`;
+    link.download = `clip-${index + 1}.mp4`;
+
+    paragraph.appendChild(link);
+    autoResults.appendChild(paragraph);
+  });
+}
+
+// AUTO CLIPS CON PROGRESO
 autoButton.addEventListener("click", async () => {
   if (!selectedFile) {
     message.textContent = "Primero selecciona un video.";
     return;
   }
 
-  const data = new FormData();
-  data.append("video", selectedFile);
-
   autoButton.disabled = true;
   createButton.disabled = true;
   autoResults.replaceChildren();
 
-  message.textContent = "Analizando el video y generando hasta 3 clips de 60 segundos. Espera...";
+  let jobId = null;
 
   try {
+    message.textContent = "Subiendo video al servidor...";
+
+    const data = new FormData();
+    data.append("video", selectedFile);
+
     const response = await fetch("/api/auto-clips", {
       method: "POST",
       body: data
@@ -110,34 +134,56 @@ autoButton.addEventListener("click", async () => {
 
     const result = await response.json().catch(() => ({}));
 
-    if (!response.ok) {
+    if (!response.ok || !result.jobId) {
       throw new Error(result.error || `Error del servidor (${response.status}).`);
     }
 
-    if (!Array.isArray(result.clips) || result.clips.length === 0) {
-      throw new Error("No se encontraron clips para descargar.");
+    jobId = result.jobId;
+    message.textContent = "Video recibido. Comenzando análisis...";
+
+    // Consultar el progreso cada 2 segundos
+    let attempts = 0;
+    const maxAttempts = 900;
+
+    while (attempts < maxAttempts) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      attempts++;
+
+      const statusResponse = await fetch(
+        `/api/auto-clips/status/${encodeURIComponent(jobId)}`
+      );
+
+      const status = await statusResponse.json().catch(() => ({}));
+
+      if (!statusResponse.ok) {
+        throw new Error(status.error || "No se pudo consultar el progreso.");
+      }
+
+      message.textContent =
+        `${status.message || "Procesando..."} ${status.progress || 0}%`;
+
+      if (status.status === "completed") {
+        if (!Array.isArray(status.clips) || status.clips.length === 0) {
+          throw new Error("El servidor terminó, pero no devolvió clips.");
+        }
+
+        showDownloads(status.clips);
+        message.textContent =
+          `¡Listo! Se generaron ${status.clips.length} clips.`;
+        break;
+      }
+
+      if (status.status === "error") {
+        throw new Error(status.message || "No se pudieron crear los clips.");
+      }
+
+      if (attempts === maxAttempts) {
+        throw new Error("El procesamiento está tardando demasiado. Inténtalo nuevamente.");
+      }
     }
 
-    const heading = document.createElement("h3");
-    heading.textContent = "¡Tus Auto Clips están listos!";
-    autoResults.appendChild(heading);
-
-    result.clips.forEach((clip, index) => {
-      const container = document.createElement("p");
-      const link = document.createElement("a");
-
-      link.href = clip.url;
-      link.textContent = `Descargar Clip ${index + 1} (60 segundos)`;
-      link.download = clip.name || `auto-clip-${index + 1}.mp4`;
-
-      container.appendChild(link);
-      autoResults.appendChild(container);
-    });
-
-    message.textContent = `Se generaron ${result.clips.length} clip(s).`;
-
   } catch (error) {
-    message.textContent = error.message || "No se pudieron generar los Auto Clips.";
+    message.textContent = error.message || "Error al generar Auto Clips.";
   } finally {
     autoButton.disabled = false;
     createButton.disabled = false;
