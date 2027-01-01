@@ -12,6 +12,7 @@ const app = express();
 const PORT = process.env.PORT || 10000;
 const publicDir = __dirname;
 
+const jobs = new Map();
 const generatedClips = new Map();
 
 const upload = multer({
@@ -33,14 +34,12 @@ const upload = multer({
   }
 });
 
-// Página principal
 app.use(express.static(publicDir));
 
 app.get("/", (_req, res) => {
   res.sendFile(path.join(publicDir, "index.html"));
 });
 
-// Comprobar servidor
 app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
@@ -65,234 +64,250 @@ function runFFmpeg(args) {
       if (code === 0) {
         resolve(stderr);
       } else {
-        reject(new Error(
-          "FFmpeg no pudo procesar el video."
-        ));
+        reject(new Error("FFmpeg no pudo procesar el video."));
       }
     });
   });
 }
 
-// Obtener duración del video
-function parseDuration(log) {
-  const match = log.match(
-    /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/
-  );
+// Leer información del video sin procesarlo completo
+function inspectVideo(input) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpegPath, [
+      "-hide_banner",
+      "-i", input
+    ]);
 
-  if (!match) return 0;
+    let stderr = "";
 
-  return (
-    Number(match[1]) * 3600 +
-    Number(match[2]) * 60 +
-    Number(match[3])
-  );
-}
-
-// Crear un clip manual
-app.post("/api/clip", upload.single("video"), (req, res) => {
-  if (!req.file) {
-    return res.status(400).json({
-      error: "Selecciona un video primero."
+    child.stderr.on("data", chunk => {
+      stderr += chunk.toString();
     });
-  }
 
-  const start = Number(req.body.start);
-  const duration = Number(req.body.duration);
+    child.on("error", reject);
 
-  if (
-    !Number.isFinite(start) ||
-    !Number.isFinite(duration) ||
-    start < 0 ||
-    duration <= 0 ||
-    duration > 300
-  ) {
-    fs.unlink(req.file.path, () => {});
-    return res.status(400).json({
-      error: "Revisa el inicio y la duración."
-    });
-  }
+    child.on("close", () => {
+      const match = stderr.match(
+        /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/
+      );
 
-  const output = path.join(
-    os.tmpdir(),
-    `clipper-${crypto.randomUUID()}.mp4`
-  );
+      if (!match) {
+        return reject(new Error("No se pudo leer la duración del video."));
+      }
 
-  const child = spawn(ffmpegPath, [
-    "-y",
-    "-ss", String(start),
-    "-i", req.file.path,
-    "-t", String(duration),
-    "-c:v", "libx264",
-    "-preset", "veryfast",
-    "-c:a", "aac",
-    "-movflags", "+faststart",
-    output
-  ]);
+      const duration =
+        Number(match[1]) * 3600 +
+        Number(match[2]) * 60 +
+        Number(match[3]);
 
-  child.on("error", () => {
-    fs.unlink(req.file.path, () => {});
-    res.status(500).json({
-      error: "No se pudo iniciar FFmpeg."
+      resolve({
+        duration,
+        hasAudio: /Audio:/i.test(stderr)
+      });
     });
   });
+}
 
-  child.on("close", code => {
-    fs.unlink(req.file.path, () => {});
+// Analizar pausas de audio
+async function detectSilences(input) {
+  try {
+    const log = await runFFmpeg([
+      "-hide_banner",
+      "-i", input,
+      "-af", "silencedetect=noise=-30dB:d=0.8",
+      "-f", "null",
+      "-"
+    ]);
 
-    if (code !== 0 || !fs.existsSync(output)) {
-      return res.status(500).json({
-        error: "No se pudo procesar el video."
+    return [
+      ...log.matchAll(/silence_end:\s*([\d.]+)/g)
+    ].map(match => Number(match[1]));
+
+  } catch (error) {
+    return [];
+  }
+}
+
+// Procesar trabajo en segundo plano
+async function processAutoJob(jobId, input) {
+  const job = jobs.get(jobId);
+
+  if (!job) {
+    fs.unlink(input, () => {});
+    return;
+  }
+
+  const created = [];
+
+  try {
+    job.status = "processing";
+    job.message = "Analizando video...";
+
+    const info = await inspectVideo(input);
+
+    if (info.duration < 60) {
+      throw new Error("El video debe durar al menos 60 segundos.");
+    }
+
+    const maxStart = info.duration - 60;
+
+    let candidates = [];
+
+    if (info.hasAudio) {
+      job.message = "Analizando las pausas del audio...";
+      candidates = await detectSilences(input);
+    }
+
+    candidates = candidates.filter(
+      time => Number.isFinite(time) &&
+      time >= 0 &&
+      time <= maxStart
+    );
+
+    candidates.push(0, maxStart / 2, maxStart);
+
+    candidates = [...new Set(candidates)]
+      .sort((a, b) => a - b);
+
+    const selected = [];
+
+    for (const start of candidates) {
+      if (
+        selected.every(
+          previous => Math.abs(previous - start) >= 60
+        )
+      ) {
+        selected.push(start);
+      }
+
+      if (selected.length === 3) break;
+    }
+
+    if (selected.length === 0) {
+      selected.push(0);
+    }
+
+    for (let i = 0; i < selected.length; i++) {
+      job.message = `Creando clip ${i + 1} de ${selected.length}...`;
+      job.progress = Math.round((i / selected.length) * 100);
+
+      const id = crypto.randomUUID();
+
+      const output = path.join(
+        os.tmpdir(),
+        `clipper-auto-${id}.mp4`
+      );
+
+      await runFFmpeg([
+        "-y",
+        "-ss", String(selected[i]),
+        "-i", input,
+        "-t", "60",
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-c:a", "aac",
+        "-movflags", "+faststart",
+        output
+      ]);
+
+      if (!fs.existsSync(output)) {
+        throw new Error("No se pudo guardar uno de los clips.");
+      }
+
+      created.push({
+        id,
+        output,
+        start: selected[i]
       });
     }
 
-    res.download(output, "clipper-pro-ai-clip.mp4", () => {
-      fs.unlink(output, () => {});
-    });
-  });
-});
+    const clips = created.map((clip, index) => {
+      generatedClips.set(clip.id, clip.output);
 
-// AUTO CLIPS: hasta 3 clips de 60 segundos
+      const timer = setTimeout(() => {
+        fs.unlink(clip.output, () => {});
+        generatedClips.delete(clip.id);
+      }, 30 * 60 * 1000);
+
+      timer.unref?.();
+
+      return {
+        name: `Clip ${index + 1}`,
+        start: Math.round(clip.start),
+        duration: 60,
+        url: `/api/auto-clips/download/${clip.id}`
+      };
+    });
+
+    job.status = "completed";
+    job.progress = 100;
+    job.message = "¡Tus clips están listos!";
+    job.clips = clips;
+
+  } catch (error) {
+    for (const clip of created) {
+      fs.unlink(clip.output, () => {});
+    }
+
+    job.status = "error";
+    job.message = error.message || "No se pudieron crear los clips.";
+
+  } finally {
+    fs.unlink(input, () => {});
+  }
+}
+
+// Iniciar generación automática
 app.post(
   "/api/auto-clips",
   upload.single("video"),
-  async (req, res) => {
+  (req, res) => {
     if (!req.file) {
       return res.status(400).json({
         error: "Selecciona un video primero."
       });
     }
 
-    const input = req.file.path;
-    const created = [];
+    const jobId = crypto.randomUUID();
 
-    try {
-      // Analizar audio y duración
-      const analysis = await runFFmpeg([
-        "-hide_banner",
-        "-i", input,
-        "-af", "silencedetect=noise=-30dB:d=0.8",
-        "-f", "null",
-        "-"
-      ]);
+    jobs.set(jobId, {
+      status: "queued",
+      progress: 0,
+      message: "Trabajo recibido.",
+      clips: []
+    });
 
-      const totalDuration = parseDuration(analysis);
+    res.status(202).json({
+      ok: true,
+      jobId,
+      status: "queued"
+    });
 
-      if (totalDuration < 60) {
-        throw new Error(
-          "El video debe durar al menos 60 segundos."
-        );
-      }
-
-      // Detectar finales de pausas
-      const silenceEnds = [
-        ...analysis.matchAll(
-          /silence_end:\s*([\d.]+)/g
-        )
-      ].map(match => Number(match[1]));
-
-      const maxStart = totalDuration - 60;
-
-      let candidates = silenceEnds.filter(
-        time => time >= 0 && time <= maxStart
-      );
-
-      candidates.push(
-        0,
-        maxStart / 2,
-        maxStart
-      );
-
-      candidates = [...new Set(candidates)]
-        .sort((a, b) => a - b);
-
-      const selected = [];
-
-      for (const start of candidates) {
-        if (
-          selected.every(
-            previous => Math.abs(previous - start) >= 60
-          )
-        ) {
-          selected.push(start);
-        }
-
-        if (selected.length === 3) break;
-      }
-
-      if (selected.length === 0) {
-        selected.push(0);
-      }
-
-      // Procesar clips
-      for (const start of selected) {
-        const id = crypto.randomUUID();
-
-        const output = path.join(
-          os.tmpdir(),
-          `clipper-auto-${id}.mp4`
-        );
-
-        await runFFmpeg([
-          "-y",
-          "-ss", String(start),
-          "-i", input,
-          "-t", "60",
-          "-c:v", "libx264",
-          "-preset", "veryfast",
-          "-c:a", "aac",
-          "-movflags", "+faststart",
-          output
-        ]);
-
-        created.push({
-          id,
-          output,
-          start
-        });
-      }
-
-      // Guardar clips temporalmente
-      const clips = created.map(clip => {
-        generatedClips.set(clip.id, clip.output);
-
-        const timer = setTimeout(() => {
-          fs.unlink(clip.output, () => {});
-          generatedClips.delete(clip.id);
-        }, 30 * 60 * 1000);
-
-        timer.unref?.();
-
-        return {
-          name: `Clip desde ${Math.round(clip.start)} segundos`,
-          start: Math.round(clip.start),
-          duration: 60,
-          url: `/api/auto-clips/download/${clip.id}`
-        };
-      });
-
-      res.json({
-        ok: true,
-        message: "Clips automáticos creados.",
-        clips
-      });
-
-    } catch (error) {
-      for (const clip of created) {
-        fs.unlink(clip.output, () => {});
-      }
-
-      res.status(500).json({
-        error: error.message ||
-          "No se pudieron crear los clips."
-      });
-
-    } finally {
-      fs.unlink(input, () => {});
-    }
+    setImmediate(() => {
+      processAutoJob(jobId, req.file.path);
+    });
   }
 );
 
-// Descargar clips automáticos
+// Consultar progreso
+app.get("/api/auto-clips/status/:id", (req, res) => {
+  const job = jobs.get(req.params.id);
+
+  if (!job) {
+    return res.status(404).json({
+      error: "No se encontró este trabajo."
+    });
+  }
+
+  res.json({
+    status: job.status,
+    progress: job.progress,
+    message: job.message,
+    clips: job.clips
+  });
+});
+
+// Descargar cada clip por separado
 app.get("/api/auto-clips/download/:id", (req, res) => {
   const file = generatedClips.get(req.params.id);
 
@@ -302,8 +317,20 @@ app.get("/api/auto-clips/download/:id", (req, res) => {
     });
   }
 
-  res.download(file, "clipper-pro-ai-auto.mp4");
+  res.download(file, `clipper-pro-ai-${req.params.id}.mp4`);
 });
+
+// Limpiar trabajos antiguos
+setInterval(() => {
+  for (const [id, job] of jobs) {
+    if (
+      job.updatedAt &&
+      Date.now() - job.updatedAt > 60 * 60 * 1000
+    ) {
+      jobs.delete(id);
+    }
+  }
+}, 10 * 60 * 1000).unref?.();
 
 // Manejo de errores
 app.use((err, _req, res, _next) => {
@@ -321,9 +348,6 @@ app.use((err, _req, res, _next) => {
   });
 });
 
-// Iniciar servidor
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(
-    `Clipper Pro AI escuchando en puerto ${PORT}`
-  );
+  console.log(`Clipper Pro AI escuchando en puerto ${PORT}`);
 });
