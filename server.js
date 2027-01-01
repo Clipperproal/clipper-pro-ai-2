@@ -10,7 +10,13 @@ const ffmpegPath = require("ffmpeg-static");
 const app = express();
 const PORT = process.env.PORT || 10000;
 
-const publicDir = path.join(__dirname, "public");
+const publicDir = __dirname;
+
+app.use(express.static(publicDir));
+
+app.get("/", (_req, res) => {
+  res.sendFile(path.join(publicDir, "index.html"));
+});
 
 const upload = multer({
   dest: os.tmpdir(),
