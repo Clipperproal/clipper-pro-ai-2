@@ -1,5 +1,4 @@
 
-
 const videoInput = document.querySelector("#video");
 const preview = document.querySelector("#preview");
 const fileName = document.querySelector("#fileName");
@@ -87,7 +86,7 @@ createButton.addEventListener("click", async () => {
   }
 });
 
-// MOSTRAR DESCARGAS INDIVIDUALES
+// DESCARGAS
 function showDownloads(clips) {
   autoResults.replaceChildren();
 
@@ -108,7 +107,54 @@ function showDownloads(clips) {
   });
 }
 
-// AUTO CLIPS CON PROGRESO
+// ESPERA
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// CONSULTAR PROGRESO CON REINTENTOS
+async function getJobStatus(jobId) {
+  let lastError = null;
+
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      const response = await fetch(
+        `/api/auto-clips/status/${encodeURIComponent(jobId)}`,
+        {
+          method: "GET",
+          cache: "no-store"
+        }
+      );
+
+      const status = await response.json().catch(() => ({}));
+
+      if (response.ok) return status;
+
+      if (response.status === 404) {
+        throw new Error(status.error || "No se encontró el trabajo.");
+      }
+
+      throw new Error(
+        status.error || `Error temporal del servidor (${response.status}).`
+      );
+
+    } catch (error) {
+      lastError = error;
+
+      if (error.message.includes("No se encontró el trabajo")) {
+        throw error;
+      }
+
+      if (attempt < 5) {
+        await wait(2000);
+      }
+    }
+  }
+
+  throw lastError || new Error("No se pudo consultar el progreso.");
+}
+
+// AUTO CLIPS
 autoButton.addEventListener("click", async () => {
   if (!selectedFile) {
     message.textContent = "Primero selecciona un video.";
@@ -118,8 +164,6 @@ autoButton.addEventListener("click", async () => {
   autoButton.disabled = true;
   createButton.disabled = true;
   autoResults.replaceChildren();
-
-  let jobId = null;
 
   try {
     message.textContent = "Subiendo video al servidor...";
@@ -135,28 +179,35 @@ autoButton.addEventListener("click", async () => {
     const result = await response.json().catch(() => ({}));
 
     if (!response.ok || !result.jobId) {
-      throw new Error(result.error || `Error del servidor (${response.status}).`);
+      throw new Error(
+        result.error || `Error del servidor (${response.status}).`
+      );
     }
 
-    jobId = result.jobId;
+    const jobId = result.jobId;
+
     message.textContent = "Video recibido. Comenzando análisis...";
 
-    // Consultar el progreso cada 2 segundos
     let attempts = 0;
     const maxAttempts = 900;
 
     while (attempts < maxAttempts) {
-      await new Promise(resolve => setTimeout(resolve, 2000));
+      await wait(2000);
       attempts++;
 
-      const statusResponse = await fetch(
-        `/api/auto-clips/status/${encodeURIComponent(jobId)}`
-      );
+      let status;
 
-      const status = await statusResponse.json().catch(() => ({}));
+      try {
+        status = await getJobStatus(jobId);
+      } catch (error) {
+        message.textContent =
+          `Reconectando con el servidor... (${attempts})`;
 
-      if (!statusResponse.ok) {
-        throw new Error(status.error || "No se pudo consultar el progreso.");
+        if (error.message.includes("No se encontró el trabajo")) {
+          throw error;
+        }
+
+        continue;
       }
 
       message.textContent =
@@ -168,19 +219,21 @@ autoButton.addEventListener("click", async () => {
         }
 
         showDownloads(status.clips);
+
         message.textContent =
           `¡Listo! Se generaron ${status.clips.length} clips.`;
-        break;
+
+        return;
       }
 
       if (status.status === "error") {
         throw new Error(status.message || "No se pudieron crear los clips.");
       }
-
-      if (attempts === maxAttempts) {
-        throw new Error("El procesamiento está tardando demasiado. Inténtalo nuevamente.");
-      }
     }
+
+    throw new Error(
+      "El procesamiento está tardando demasiado. Revisa el servidor."
+    );
 
   } catch (error) {
     message.textContent = error.message || "Error al generar Auto Clips.";
