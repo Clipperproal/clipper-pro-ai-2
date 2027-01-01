@@ -28,9 +28,12 @@ videoInput.addEventListener("change", () => {
   previewUrl = URL.createObjectURL(selectedFile);
   preview.src = previewUrl;
   preview.hidden = false;
-
   message.textContent = "Video listo para procesar.";
 });
+
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 // CLIP MANUAL
 createButton.addEventListener("click", async () => {
@@ -39,26 +42,11 @@ createButton.addEventListener("click", async () => {
     return;
   }
 
-  const start = Number(document.querySelector("#start").value);
-  const duration = Number(document.querySelector("#duration").value);
-  const format = formatInput.value;
-
-  if (
-    !Number.isFinite(start) ||
-    start < 0 ||
-    !Number.isFinite(duration) ||
-    duration < 1 ||
-    duration > 300
-  ) {
-    message.textContent = "Revisa el inicio y la duración.";
-    return;
-  }
-
   const data = new FormData();
   data.append("video", selectedFile);
-  data.append("start", String(start));
-  data.append("duration", String(duration));
-  data.append("format", format);
+  data.append("start", document.querySelector("#start").value);
+  data.append("duration", document.querySelector("#duration").value);
+  data.append("format", formatInput.value);
 
   createButton.disabled = true;
   autoButton.disabled = true;
@@ -80,13 +68,13 @@ createButton.addEventListener("click", async () => {
     const link = document.createElement("a");
 
     link.href = url;
-    link.download = `clipper-pro-ai-${format}.mp4`;
+    link.download = `clipper-pro-ai-${formatInput.value}.mp4`;
     document.body.appendChild(link);
     link.click();
     link.remove();
 
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    message.textContent = "¡Clip manual creado y descargado!";
+    message.textContent = "¡Clip creado y descargado!";
 
   } catch (error) {
     message.textContent = error.message;
@@ -117,49 +105,21 @@ function showDownloads(clips) {
   });
 }
 
-// ESPERA
-function wait(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-// CONSULTAR PROGRESO
+// CONSULTAR ESTADO CON RECONEXIÓN
 async function getJobStatus(jobId) {
-  let lastError = null;
-
-  for (let attempt = 1; attempt <= 5; attempt++) {
-    try {
-      const response = await fetch(
-        `/api/auto-clips/status/${encodeURIComponent(jobId)}`,
-        {
-          method: "GET",
-          cache: "no-store"
-        }
-      );
-
-      const status = await response.json().catch(() => ({}));
-
-      if (response.ok) return status;
-
-      if (response.status === 404) {
-        throw new Error(status.error || "No se encontró el trabajo.");
-      }
-
-      throw new Error(
-        status.error || `Error temporal del servidor (${response.status}).`
-      );
-
-    } catch (error) {
-      lastError = error;
-
-      if (error.message.includes("No se encontró el trabajo")) {
-        throw error;
-      }
-
-      if (attempt < 5) await wait(2000);
+  const response = await fetch(
+    `/api/auto-clips/status/${encodeURIComponent(jobId)}`,
+    {
+      method: "GET",
+      cache: "no-store"
     }
+  );
+
+  if (!response.ok) {
+    throw new Error(`Error temporal ${response.status}`);
   }
 
-  throw lastError || new Error("No se pudo consultar el progreso.");
+  return await response.json();
 }
 
 // AUTO CLIPS
@@ -168,8 +128,6 @@ autoButton.addEventListener("click", async () => {
     message.textContent = "Primero selecciona un video.";
     return;
   }
-
-  const format = formatInput.value;
 
   autoButton.disabled = true;
   createButton.disabled = true;
@@ -180,7 +138,7 @@ autoButton.addEventListener("click", async () => {
 
     const data = new FormData();
     data.append("video", selectedFile);
-    data.append("format", format);
+    data.append("format", formatInput.value);
 
     const response = await fetch("/api/auto-clips", {
       method: "POST",
@@ -191,63 +149,69 @@ autoButton.addEventListener("click", async () => {
 
     if (!response.ok || !result.jobId) {
       throw new Error(
-        result.error || `Error del servidor (${response.status}).`
+        result.error || `No se pudo iniciar el trabajo (${response.status}).`
       );
     }
 
     const jobId = result.jobId;
+    let errors = 0;
+    let lastStatus = null;
 
-    message.textContent = "Video recibido. Comenzando análisis...";
+    message.textContent = "Analizando video...";
 
-    let attempts = 0;
-    const maxAttempts = 900;
-
-    while (attempts < maxAttempts) {
-      await wait(2000);
-      attempts++;
-
-      let status;
+    while (true) {
+      await wait(2500);
 
       try {
-        status = await getJobStatus(jobId);
-      } catch (error) {
-        message.textContent =
-          `Reconectando con el servidor... (${attempts})`;
+        const status = await getJobStatus(jobId);
+        errors = 0;
+        lastStatus = status;
 
-        if (error.message.includes("No se encontró el trabajo")) {
+        message.textContent =
+          `${status.message || "Procesando..."} ${status.progress || 0}%`;
+
+        if (status.status === "completed") {
+          if (!Array.isArray(status.clips) || status.clips.length === 0) {
+            throw new Error("El trabajo terminó sin devolver clips.");
+          }
+
+          showDownloads(status.clips);
+          message.textContent =
+            `¡Listo! Se generaron ${status.clips.length} clips.`;
+
+          return;
+        }
+
+        if (status.status === "error") {
+          throw new Error(status.message || "Error al crear los clips.");
+        }
+
+      } catch (error) {
+        if (
+          error.message.includes("trabajo terminó") ||
+          error.message.includes("Error al crear")
+        ) {
           throw error;
         }
 
-        continue;
-      }
-
-      message.textContent =
-        `${status.message || "Procesando..."} ${status.progress || 0}%`;
-
-      if (status.status === "completed") {
-        if (!Array.isArray(status.clips) || status.clips.length === 0) {
-          throw new Error("El servidor terminó, pero no devolvió clips.");
-        }
-
-        showDownloads(status.clips);
+        errors++;
 
         message.textContent =
-          `¡Listo! Se generaron ${status.clips.length} clips en formato ${format}.`;
+          `Reconectando con Render... Intento ${errors}`;
 
-        return;
-      }
-
-      if (status.status === "error") {
-        throw new Error(status.message || "No se pudieron crear los clips.");
+        // No abandonar el trabajo por errores temporales.
+        // Si el servidor sigue activo, volverá a responder.
+        if (errors >= 30) {
+          throw new Error(
+            "No se pudo recuperar la conexión. Revisa Render Logs."
+          );
+        }
       }
     }
 
-    throw new Error(
-      "El procesamiento está tardando demasiado. Revisa el servidor."
-    );
-
   } catch (error) {
-    message.textContent = error.message || "Error al generar Auto Clips.";
+    message.textContent =
+      error.message || "No se pudieron generar los Auto Clips.";
   } finally {
     autoButton.disabled = false;
     createButton.disabled = false;
