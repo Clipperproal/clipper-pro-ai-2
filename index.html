@@ -1,3 +1,4 @@
+
 <!doctype html>
 <html lang="es">
 <head>
@@ -17,7 +18,7 @@
     <section class="hero">
       <p class="eyebrow">VIDEO CLIPPING STUDIO</p>
       <h1>Convierte tus videos<br><em>en clips.</em></h1>
-      <p class="intro">Sube un video propio o autorizado, elige el fragmento y crea un archivo MP4 para descargar.</p>
+      <p class="intro">Sube un video propio o autorizado y crea clips para descargar.</p>
     </section>
 
     <section class="panel">
@@ -30,12 +31,20 @@
       <input id="video" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska">
       <video id="preview" controls hidden></video>
 
-      <div class="section-title second"><span>02</span><div><h2>Configura tu clip</h2><p>Indica dónde comienza y cuánto debe durar.</p></div></div>
+      <div class="section-title second"><span>02</span><div><h2>Clip manual</h2><p>Indica dónde comienza y cuánto debe durar.</p></div></div>
       <div class="fields">
         <label>Inicio (segundos)<input id="start" type="number" min="0" step="0.1" value="0"></label>
         <label>Duración (segundos)<input id="duration" type="number" min="1" max="300" step="1" value="30"></label>
       </div>
       <button id="create">Crear y descargar clip <span>→</span></button>
+
+      <div class="section-title second">
+        <span>03</span>
+        <div><h2>Auto Clips AI</h2><p>Genera hasta 3 clips de 60 segundos automáticamente.</p></div>
+      </div>
+      <button id="autoClips" type="button">Generar Auto Clips de 60 segundos →</button>
+      <div id="autoResults"></div>
+
       <p id="message" role="status">Selecciona un video para comenzar.</p>
     </section>
     <footer>Clipper Pro AI · Usa únicamente contenido que sea tuyo o tengas permiso para editar.</footer>
