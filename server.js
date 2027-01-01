@@ -1,4 +1,4 @@
-
+ 
 const express = require("express");
 const multer = require("multer");
 const path = require("path");
@@ -48,29 +48,53 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
-// Ejecutar FFmpeg
-function runFFmpeg(args) {
+// Ejecutar FFmpeg con tiempo máximo
+function runFFmpeg(args, timeout = 15 * 60 * 1000) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, args);
     let stderr = "";
+    let finished = false;
+
+    const timer = setTimeout(() => {
+      if (!finished) {
+        child.kill("SIGKILL");
+        reject(new Error("FFmpeg tardó demasiado. Prueba con un video más corto."));
+      }
+    }, timeout);
 
     child.stderr.on("data", chunk => {
       stderr += chunk.toString();
+
+      if (stderr.length > 20000) {
+        stderr = stderr.slice(-20000);
+      }
     });
 
-    child.on("error", reject);
+    child.on("error", error => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      reject(new Error(`No se pudo iniciar FFmpeg: ${error.message}`));
+    });
 
     child.on("close", code => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+
       if (code === 0) {
         resolve(stderr);
       } else {
-        reject(new Error("FFmpeg no pudo procesar el video."));
+        console.error("FFmpeg:", stderr);
+        reject(new Error(
+          `FFmpeg falló (código ${code}): ${stderr.slice(-1200)}`
+        ));
       }
     });
   });
 }
 
-// Leer información del video sin procesarlo completo
+// Leer información del video
 function inspectVideo(input) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, [
@@ -80,19 +104,31 @@ function inspectVideo(input) {
 
     let stderr = "";
 
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("No se pudo analizar la información del video."));
+    }, 30000);
+
     child.stderr.on("data", chunk => {
       stderr += chunk.toString();
     });
 
-    child.on("error", reject);
+    child.on("error", error => {
+      clearTimeout(timer);
+      reject(error);
+    });
 
     child.on("close", () => {
+      clearTimeout(timer);
+
       const match = stderr.match(
         /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/
       );
 
       if (!match) {
-        return reject(new Error("No se pudo leer la duración del video."));
+        return reject(new Error(
+          "No se pudo leer la duración. Revisa el formato del video."
+        ));
       }
 
       const duration =
@@ -109,26 +145,28 @@ function inspectVideo(input) {
 }
 
 // Analizar pausas de audio
-async function detectSilences(input) {
-  try {
-    const log = await runFFmpeg([
-      "-hide_banner",
-      "-i", input,
-      "-af", "silencedetect=noise=-30dB:d=0.8",
-      "-f", "null",
-      "-"
-    ]);
+async function detectSilences(input, job) {
+  job.message = "Analizando las pausas del audio...";
 
-    return [
-      ...log.matchAll(/silence_end:\s*([\d.]+)/g)
-    ].map(match => Number(match[1]));
+  const log = await runFFmpeg([
+    "-hide_banner",
+    "-nostats",
+    "-i", input,
+    "-af", "silencedetect=noise=-30dB:d=0.8",
+    "-f", "null",
+    "-"
+  ]);
 
-  } catch (error) {
-    return [];
-  }
+  const pauses = [
+    ...log.matchAll(/silence_end:\s*([\d.]+)/g)
+  ].map(match => Number(match[1]));
+
+  console.log(`Pausas detectadas: ${pauses.length}`);
+
+  return pauses;
 }
 
-// Procesar trabajo en segundo plano
+// Procesamiento automático
 async function processAutoJob(jobId, input) {
   const job = jobs.get(jobId);
 
@@ -141,6 +179,7 @@ async function processAutoJob(jobId, input) {
 
   try {
     job.status = "processing";
+    job.progress = 2;
     job.message = "Analizando video...";
 
     const info = await inspectVideo(input);
@@ -150,18 +189,17 @@ async function processAutoJob(jobId, input) {
     }
 
     const maxStart = info.duration - 60;
-
     let candidates = [];
 
     if (info.hasAudio) {
-      job.message = "Analizando las pausas del audio...";
-      candidates = await detectSilences(input);
+      candidates = await detectSilences(input, job);
     }
 
     candidates = candidates.filter(
-      time => Number.isFinite(time) &&
-      time >= 0 &&
-      time <= maxStart
+      time =>
+        Number.isFinite(time) &&
+        time >= 0 &&
+        time <= maxStart
     );
 
     candidates.push(0, maxStart / 2, maxStart);
@@ -188,8 +226,12 @@ async function processAutoJob(jobId, input) {
     }
 
     for (let i = 0; i < selected.length; i++) {
-      job.message = `Creando clip ${i + 1} de ${selected.length}...`;
-      job.progress = Math.round((i / selected.length) * 100);
+      job.message =
+        `Creando clip ${i + 1} de ${selected.length}...`;
+
+      job.progress = Math.round(
+        10 + (i / selected.length) * 85
+      );
 
       const id = crypto.randomUUID();
 
@@ -210,7 +252,10 @@ async function processAutoJob(jobId, input) {
         output
       ]);
 
-      if (!fs.existsSync(output)) {
+      if (
+        !fs.existsSync(output) ||
+        fs.statSync(output).size === 0
+      ) {
         throw new Error("No se pudo guardar uno de los clips.");
       }
 
@@ -243,21 +288,87 @@ async function processAutoJob(jobId, input) {
     job.progress = 100;
     job.message = "¡Tus clips están listos!";
     job.clips = clips;
+    job.updatedAt = Date.now();
 
   } catch (error) {
+    console.error("Error Auto Clips:", error);
+
     for (const clip of created) {
       fs.unlink(clip.output, () => {});
     }
 
     job.status = "error";
     job.message = error.message || "No se pudieron crear los clips.";
+    job.updatedAt = Date.now();
 
   } finally {
     fs.unlink(input, () => {});
   }
 }
 
-// Iniciar generación automática
+// Crear clip manual
+app.post(
+  "/api/clip",
+  upload.single("video"),
+  async (req, res) => {
+    if (!req.file) {
+      return res.status(400).json({
+        error: "Selecciona un video primero."
+      });
+    }
+
+    const input = req.file.path;
+
+    try {
+      const start = Number(req.body.start);
+      const duration = Number(req.body.duration);
+
+      if (
+        !Number.isFinite(start) ||
+        start < 0 ||
+        !Number.isFinite(duration) ||
+        duration < 1 ||
+        duration > 300
+      ) {
+        throw new Error("Inicio o duración no válidos.");
+      }
+
+      const output = path.join(
+        os.tmpdir(),
+        `clipper-manual-${crypto.randomUUID()}.mp4`
+      );
+
+      await runFFmpeg([
+        "-y",
+        "-ss", String(start),
+        "-i", input,
+        "-t", String(duration),
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-c:a", "aac",
+        "-movflags", "+faststart",
+        output
+      ]);
+
+      res.download(output, "clipper-pro-ai-clip.mp4", () => {
+        fs.unlink(output, () => {});
+      });
+
+    } catch (error) {
+      console.error("Error clip manual:", error);
+
+      if (!res.headersSent) {
+        res.status(500).json({
+          error: error.message
+        });
+      }
+    } finally {
+      fs.unlink(input, () => {});
+    }
+  }
+);
+
+// Iniciar Auto Clips
 app.post(
   "/api/auto-clips",
   upload.single("video"),
@@ -274,7 +385,8 @@ app.post(
       status: "queued",
       progress: 0,
       message: "Trabajo recibido.",
-      clips: []
+      clips: [],
+      updatedAt: Date.now()
     });
 
     res.status(202).json({
@@ -299,6 +411,8 @@ app.get("/api/auto-clips/status/:id", (req, res) => {
     });
   }
 
+  job.updatedAt = Date.now();
+
   res.json({
     status: job.status,
     progress: job.progress,
@@ -307,7 +421,7 @@ app.get("/api/auto-clips/status/:id", (req, res) => {
   });
 });
 
-// Descargar cada clip por separado
+// Descargar clips
 app.get("/api/auto-clips/download/:id", (req, res) => {
   const file = generatedClips.get(req.params.id);
 
@@ -332,8 +446,10 @@ setInterval(() => {
   }
 }, 10 * 60 * 1000).unref?.();
 
-// Manejo de errores
+// Manejar errores
 app.use((err, _req, res, _next) => {
+  console.error("Error del servidor:", err);
+
   if (
     err instanceof multer.MulterError &&
     err.code === "LIMIT_FILE_SIZE"
@@ -349,5 +465,7 @@ app.use((err, _req, res, _next) => {
 });
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Clipper Pro AI escuchando en puerto ${PORT}`);
+  console.log(
+    `Clipper Pro AI escuchando en puerto ${PORT}`
+  );
 });
